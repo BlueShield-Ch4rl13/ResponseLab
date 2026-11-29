@@ -60,6 +60,11 @@ TABLA_AISLAR = "responselab_aislamiento"
 TABLA_DESTINOS = "responselab_destinos"
 CADENAS_IPT = {"entrada": "RL_AISLAR_IN", "salida": "RL_AISLAR_OUT", "reenvio": "RL_AISLAR_FWD"}
 CADENA_DESTINOS = "RL_DESTINOS"
+# Las reglas de nft e iptables se pierden al reiniciar: sin esto, reiniciar el
+# equipo bastaba para salir del aislamiento. Mientras haya aislamiento o
+# bloqueos, una unidad de systemd los repone al arrancar, antes de la red.
+UNIDAD_REPONER = "responselab-contencion.service"
+DIR_UNIDADES = Path(os.environ.get("RL_AR_DIR_SYSTEMD") or "/etc/systemd/system")
 
 # Lo mismo que nucleo.RE_RUTA_SISTEMA, mas ficheros que no se tocan nunca
 RE_RUTA_SISTEMA = re.compile(
@@ -366,23 +371,29 @@ def _ipt_aislar(binario: str, permitidos: list):
     ejecutar([binario, "-w", "-I", "FORWARD", "1", "-j", CADENAS_IPT["reenvio"]])
 
 
+def _poner_aislamiento(permitidos: list) -> str:
+    if hay("nft"):
+        ejecutar(["nft", "-f", "-"], entrada=_nft_aislar(permitidos))
+        return "nftables"
+    if hay("iptables"):
+        _ipt_aislar("iptables", [i for i in permitidos if ":" not in i])
+        if hay("ip6tables"):
+            _ipt_aislar("ip6tables", [i for i in permitidos if ":" in i])
+        return "iptables"
+    raise Fallo("ni nft ni iptables en el equipo")
+
+
 def aislar(p: dict) -> tuple:
     permitidos = sorted(set(ips_validas(p.get("permitidos"))) | set(managers_del_agente()))
     if not permitidos:
         raise Fallo("sin IPs permitidas (manager y motor): el equipo perderia Wazuh y no se podria deshacer")
-    if hay("nft"):
-        ejecutar(["nft", "-f", "-"], entrada=_nft_aislar(permitidos))
-        metodo = "nftables"
-    elif hay("iptables"):
-        _ipt_aislar("iptables", [i for i in permitidos if ":" not in i])
-        if hay("ip6tables"):
-            _ipt_aislar("ip6tables", [i for i in permitidos if ":" in i])
-        metodo = "iptables"
-    else:
-        raise Fallo("ni nft ni iptables en el equipo")
+    metodo = _poner_aislamiento(permitidos)
     guardar("aislamiento.json", {"metodo": metodo, "permitidos": permitidos, "desde": ahora(),
                                  "ejecucion": p.get("ejecucion_id", "")})
-    return "equipo aislado con %s; solo habla con %s" % (metodo, ", ".join(permitidos)), {"metodo": metodo, "permitidos": permitidos}
+    persiste = mantener_tras_reinicio()
+    detalle = "equipo aislado con %s; solo habla con %s" % (metodo, ", ".join(permitidos))
+    return "; ".join(x for x in (detalle, persiste) if x), {"metodo": metodo, "permitidos": permitidos,
+                                                            "tras_reinicio": persiste}
 
 
 def liberar(p: dict) -> tuple:
@@ -399,9 +410,77 @@ def liberar(p: dict) -> tuple:
         (ESTADO / "aislamiento.json").unlink()
     except OSError:
         pass
+    mantener_tras_reinicio()
     if not hecho:
         raise Fallo("no habia aislamiento que levantar ni herramientas para comprobarlo")
     return "aislamiento levantado (%s)" % ", ".join(hecho), {"previo": estado}
+
+
+def _unidad_reponer() -> str:
+    return (
+        "# La instala y la retira responselab_ar.py mientras haya aislamiento o\n"
+        "# bloqueos de ResponseLab en este equipo. No la edites a mano.\n"
+        "[Unit]\n"
+        "Description=ResponseLab: repone el aislamiento y los bloqueos al arrancar\n"
+        "DefaultDependencies=no\n"
+        "After=local-fs.target nftables.service iptables.service ip6tables.service "
+        "netfilter-persistent.service firewalld.service ufw.service\n"
+        "Before=network-pre.target shutdown.target\n"
+        "Wants=network-pre.target\n"
+        "Conflicts=shutdown.target\n\n"
+        "[Service]\n"
+        "Type=oneshot\n"
+        "RemainAfterExit=yes\n"
+        "ExecStart=%s %s _reponer\n\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n" % (sys.executable or "/usr/bin/python3", Path(__file__).resolve()))
+
+
+def mantener_tras_reinicio() -> str:
+    """Instala la unidad que repone la contencion al arrancar si hay algo que
+    reponer, y la retira si ya no queda nada. Devuelve como queda, para el
+    acuse. Si falla, la accion ya hecha se mantiene: solo se avisa."""
+    unidad = DIR_UNIDADES / UNIDAD_REPONER
+    queda = bool(leer("aislamiento.json") or leer("destinos.json"))
+    if not hay("systemctl"):
+        return "sin systemd: NO se mantiene si el equipo se reinicia" if queda else ""
+    try:
+        permitida_en_simulacion(unidad)
+        if queda:
+            unidad.write_text(_unidad_reponer(), encoding="utf-8")
+            ejecutar(["systemctl", "daemon-reload"], comprobar=False)
+            ejecutar(["systemctl", "enable", UNIDAD_REPONER])
+            return "se mantiene si el equipo se reinicia (%s)" % UNIDAD_REPONER
+        if unidad.exists():
+            ejecutar(["systemctl", "disable", UNIDAD_REPONER], comprobar=False)
+            unidad.unlink()
+            ejecutar(["systemctl", "daemon-reload"], comprobar=False)
+        return ""
+    except (OSError, Fallo) as e:
+        return "NO se mantiene si el equipo se reinicia: %s" % e
+
+
+def reponer() -> int:
+    """Lo que ejecuta la unidad al arrancar: vuelve a poner el aislamiento y
+    los bloqueos que constan en el estado. Lo que pasa va al diario de systemd."""
+    estado, codigo = leer("aislamiento.json"), 0
+    if estado.get("permitidos"):
+        try:
+            metodo = _poner_aislamiento(estado["permitidos"])
+            print("ResponseLab: aislamiento repuesto con %s; solo habla con %s" % (metodo, ", ".join(estado["permitidos"])))
+        except Fallo as e:
+            print("ResponseLab: no se pudo reponer el aislamiento: %s" % e)
+            codigo = 1
+    for destino, bloqueo in sorted(leer("destinos.json").items()):
+        try:
+            _bloquear_ips(bloqueo.get("ips") or [])
+            print("ResponseLab: bloqueo de %s repuesto" % destino)
+        except Fallo as e:
+            print("ResponseLab: no se pudo reponer el bloqueo de %s: %s" % (destino, e))
+            codigo = 1
+    if not estado and not leer("destinos.json"):
+        mantener_tras_reinicio()            # ya no queda nada: la unidad se retira sola
+    return codigo
 
 
 # ═══ Procesos ════════════════════════════════════════════════════════════════
@@ -668,8 +747,7 @@ def _destinos(p: dict) -> list:
     return publicas
 
 
-def bloquear_destino(p: dict) -> tuple:
-    ips = _destinos(p)
+def _bloquear_ips(ips: list) -> str:
     if hay("nft"):
         v4 = [i for i in ips if ":" not in i]
         v6 = [i for i in ips if ":" in i]
@@ -696,10 +774,18 @@ def bloquear_destino(p: dict) -> tuple:
         metodo = "iptables"
     else:
         raise Fallo("ni nft ni iptables en el equipo")
+    return metodo
+
+
+def bloquear_destino(p: dict) -> tuple:
+    ips = _destinos(p)
+    metodo = _bloquear_ips(ips)
     bloqueos = leer("destinos.json")
     bloqueos[str(p.get("destino"))] = {"ips": ips, "metodo": metodo, "desde": ahora()}
     guardar("destinos.json", bloqueos)
-    return "salida bloqueada hacia %s (%s)" % (p.get("destino"), ", ".join(ips)), {"ips": ips, "metodo": metodo}
+    persiste = mantener_tras_reinicio()
+    detalle = "salida bloqueada hacia %s (%s)" % (p.get("destino"), ", ".join(ips))
+    return "; ".join(x for x in (detalle, persiste) if x), {"ips": ips, "metodo": metodo}
 
 
 def desbloquear_destino(p: dict) -> tuple:
@@ -715,6 +801,7 @@ def desbloquear_destino(p: dict) -> tuple:
             binario = "ip6tables" if ":" in ip else "iptables"
             ejecutar([binario, "-w", "-D", CADENA_DESTINOS, "-d", ip, "-j", "DROP"], comprobar=False)
     guardar("destinos.json", bloqueos)
+    mantener_tras_reinicio()
     return "salida hacia %s desbloqueada" % p.get("destino"), {"ips": previo["ips"]}
 
 
@@ -911,6 +998,8 @@ def main(argv) -> int:
     if len(argv) > 2 and argv[1] == "_triage_en_segundo_plano":
         _triage_en_segundo_plano(argv[2])
         return 0
+    if len(argv) > 1 and argv[1] == "_reponer":
+        return reponer()
     accion = argv[1] if len(argv) > 1 else ""
     if accion not in ACCIONES:
         acuse(accion or "?", "fallida", "accion desconocida")

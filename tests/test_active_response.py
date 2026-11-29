@@ -964,3 +964,46 @@ def test_ps1_cuarentena_y_restauracion_de_ida_y_vuelta(tmp_path):
     assert p.returncode == 0, (p.stderr, acuses)
     assert acuses[-1]["estado"] == "aplicada"
     assert victima.read_bytes() == b"MZ contenido de prueba"
+
+
+# === Aislamiento y bloqueos que sobreviven a un reinicio =====================
+
+def test_aislar_deja_una_unidad_que_lo_repone_al_arrancar(wazuh, tmp_path, monkeypatch):
+    unidades = tmp_path / "systemd"
+    unidades.mkdir()
+    monkeypatch.setenv("RL_AR_BINARIOS", "nft,systemctl")
+    monkeypatch.setenv("RL_AR_DIR_SYSTEMD", str(unidades))
+    ar = cargar_modulo_ar(monkeypatch, wazuh)
+    unidad = unidades / ar.UNIDAD_REPONER
+
+    detalle, datos = ar.aislar({"ejecucion_id": "ej-1", "permitidos": ["10.0.30.2"]})
+    assert "se mantiene si el equipo se reinicia" in detalle and datos["tras_reinicio"]
+    texto = unidad.read_text(encoding="utf-8")
+    assert "Before=network-pre.target" in texto and "_reponer" in texto
+    assert {"cmd": ["systemctl", "enable", ar.UNIDAD_REPONER], "entrada": None} in ar.COMANDOS_EJECUTADOS
+
+    # Lo que hace la unidad al arrancar: vuelve a poner la tabla de nftables
+    ar.COMANDOS_EJECUTADOS.clear()
+    assert ar.main(["responselab_ar.py", "_reponer"]) == 0
+    nft = [c for c in ar.COMANDOS_EJECUTADOS if c["cmd"] == ["nft", "-f", "-"]]
+    assert len(nft) == 1 and ar.TABLA_AISLAR in nft[0]["entrada"] and "10.0.30.2" in nft[0]["entrada"]
+
+    # Bloqueo de un destino: al liberar el equipo la unidad sigue, porque queda el bloqueo
+    ar.bloquear_destino({"destino": "8.8.4.4"})
+    ar.liberar({})
+    assert unidad.exists()
+    ar.COMANDOS_EJECUTADOS.clear()
+    ar.reponer()
+    assert [c["cmd"] for c in ar.COMANDOS_EJECUTADOS] == [["nft", "-f", "-"]]
+    assert ar.TABLA_DESTINOS in ar.COMANDOS_EJECUTADOS[0]["entrada"]
+
+    # Sin nada que reponer, la unidad se retira
+    ar.desbloquear_destino({"destino": "8.8.4.4"})
+    assert not unidad.exists()
+    assert {"cmd": ["systemctl", "disable", ar.UNIDAD_REPONER], "entrada": None} in ar.COMANDOS_EJECUTADOS
+
+
+def test_sin_systemd_el_acuse_dice_que_no_sobrevive_a_un_reinicio(wazuh):
+    r = ejecutar_ar(wazuh, "aislar", {"ejecucion_id": "ej-1", "permitidos": ["10.0.30.20"]})
+    assert r.acuse["estado"] == "aplicada", r.acuse
+    assert "NO se mantiene si el equipo se reinicia" in r.acuse["detalle"]

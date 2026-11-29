@@ -402,6 +402,69 @@ async def test_segunda_contencion_identica_del_incidente_queda_omitida(motor):
     assert [e["estado"] for e in aislar].count("simulada") == 1, "el equipo se aisla una sola vez"
 
 
+async def test_freno_del_cliente_pasa_a_aprobacion_la_contencion_que_sobra(motor, carpeta_clientes):
+    """El mismo ransomware en dos equipos con un freno de 1 contencion cada 10
+    minutos: el primero se aisla solo, el segundo espera a una persona."""
+    perfil = carpeta_clientes / "lab.yml"
+    texto = perfil.read_text(encoding="utf-8")
+    assert "  bloqueo_perimetro_horas: 72\n" in texto
+    perfil.write_text(texto.replace("  bloqueo_perimetro_horas: 72\n",
+                                    "  bloqueo_perimetro_horas: 72\n  freno_contencion: {max: 1, ventana_min: 10}\n"),
+                      encoding="utf-8")
+    os.utime(perfil, (perfil.stat().st_atime, perfil.stat().st_mtime + 5))
+    motor.clientes.recargar()
+    assert motor.clientes.get("lab")["politica"]["freno_contencion"] == {"max": 1, "ventana_min": 10}
+
+    await pasar_escenario(motor, "ransomware-puesto", hasta=2)              # CORP-FIN-07
+    base = datetime.now(timezone.utc) - timedelta(minutes=40)
+    for n in (1, 2):                                                         # lo mismo en CORP-FIN-08
+        siem, carga = carga_de("ransomware-puesto", n, base=base)
+        carga["agent"].update(name="CORP-FIN-08", id="008", ip="10.0.20.58")
+        carga["data"]["win"]["system"]["computer"] = "CORP-FIN-08.lab.test"
+        motor.recibir("lab", siem, carga)
+        await motor.drenar()
+
+    aislar = ejecuciones_de(motor, "lab", accion="endpoint.aislar")
+    assert [e["objetivo"] for e in aislar] == [{"equipo.nombre": "CORP-FIN-07"}]
+    frenadas = [a for a in motor.almacen.aprobaciones("lab") if a["motivo"].startswith("freno del cliente")]
+    assert sorted(a["paso"]["accion"] for a in frenadas) == ["endpoint.aislar", "proceso.matar"]
+    assert {a["paso"]["objetivo"]["equipo.nombre"] for a in frenadas} == {"CORP-FIN-08"}
+    # en CORP-FIN-07 matar el proceso es parte de la misma contencion: no se frena
+    assert [e["estado"] for e in ejecuciones_de(motor, "lab", accion="proceso.matar")] == ["simulada"]
+    assert eventos(motor, "lab").count("freno.contencion") == 1
+    assert motor.contadores["freno_contencion"] == 2
+
+
+async def test_el_freno_no_cuenta_evidencia_ni_lo_ya_aplicado(motor):
+    cliente = dict(motor.clientes.get("lab"), politica={"freno_contencion": {"max": 2, "ventana_min": 10}})
+
+    def plan(n):
+        return {"modos": {}, "acciones": [
+            {"id": f"a{n}", "accion": "endpoint.aislar", "modo": "automatica", "objetivo": {"equipo.nombre": f"PC-{n}"}},
+            {"id": f"e{n}", "accion": "evidencia.triage", "modo": "automatica", "es_evidencia": True,
+             "objetivo": {"equipo.nombre": f"PC-{n}"}},
+            {"id": f"r{n}", "accion": "caso.anotar", "modo": "automatica", "registro": True, "objetivo": {}}]}
+
+    planes = [plan(n) for n in range(4)]
+    frenadas = [motor._frenar_contenciones(cliente, {"id": f"inc-{n}"}, p) for n, p in enumerate(planes)]
+    assert frenadas == [[], [], ["endpoint.aislar"], ["endpoint.aislar"]]
+    # otra alerta de un incidente que ya se esta conteniendo no se frena
+    assert motor._frenar_contenciones(cliente, {"id": "inc-0"}, plan(9)) == []
+    tercero = planes[2]
+    assert tercero["acciones"][0]["modo"] == "aprobacion" and tercero["modos"] == {"a2": "aprobacion"}
+    assert [p["modo"] for p in tercero["acciones"][1:]] == ["automatica", "automatica"]
+
+
+@pytest.mark.parametrize("freno, error", [
+    ({"max": 0}, "freno_contencion.max"), ({"ventana_min": "diez"}, "freno_contencion.ventana_min"),
+    ({"max": True}, "freno_contencion.max"), ("5", "freno_contencion debe ser"),
+])
+def test_el_freno_mal_escrito_no_valida(perfil_lab, freno, error):
+    from responselab.clientes import validar_perfil
+    perfil = dict(perfil_lab, politica=dict(perfil_lab.get("politica") or {}, freno_contencion=freno))
+    assert any(error in e for e in validar_perfil(perfil)), validar_perfil(perfil)
+
+
 async def test_el_mismo_paso_de_la_misma_alerta_no_se_ejecuta_dos_veces(motor):
     recibidas = await pasar_escenario(motor, "ransomware-puesto", hasta=2)
     fila = next(a for a in motor.almacen.alertas("lab") if a["id"] == recibidas[1]["alerta_id"])

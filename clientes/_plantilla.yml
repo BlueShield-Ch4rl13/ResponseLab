@@ -81,6 +81,9 @@ politica:
   escalado_por_correlacion: true  # una secuencia de ataque puede subir a auto_contener
   caducidad_aprobacion_min: 240
   bloqueo_perimetro_horas: 72     # caducidad de los bloqueos perimetrales
+  # Freno: con contencion automatica ya lanzada en `max` incidentes (equipos o
+  # usuarios) en `ventana_min` minutos, la de un incidente nuevo espera aprobacion.
+  freno_contencion: {max: 5, ventana_min: 10}
 
 inventario:
   # true si TODO activo del cliente esta en la lista: entonces "no aparece"

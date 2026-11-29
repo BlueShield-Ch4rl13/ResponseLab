@@ -19,6 +19,11 @@ Garantias
 * Defensa en profundidad: antes de ejecutar se vuelven a comprobar las
   invariantes del plan. Si alguna fallara (no deberia: el nucleo ya lo impide),
   la accion pasa a aprobacion y queda en la auditoria.
+* Freno por cliente: con contencion automatica ya lanzada en
+  `politica.freno_contencion.max` incidentes (equipos o usuarios) en los
+  ultimos `ventana_min` minutos (5 en 10 por defecto), la de un incidente nuevo
+  espera aprobacion. Una regla rota, un SIEM que reenvia en bucle o un ataque a
+  muchos equipos a la vez no aislan media empresa sin que lo vea nadie.
 * Simulacion: por cliente o global. En simulacion los conectores registran la
   peticion exacta que harian y no salen a la red.
 * Todo lo que se hace queda en la auditoria encadenada.
@@ -61,6 +66,8 @@ class Motor:
         self._hay_trabajo = asyncio.Event()
         self._cerrojo_decision = asyncio.Lock()
         self._limites: dict[tuple, collections.deque] = {}
+        self._contenciones: dict[str, dict[str, float]] = {}   # freno: cliente -> {incidente: cuando}
+        self._freno_avisado: dict[str, float] = {}
         self._recientes_ids: collections.OrderedDict = collections.OrderedDict()
         self._tareas: list[asyncio.Task] = []
         self._parando = False
@@ -82,6 +89,58 @@ class Motor:
             return True
         marcas.append(ahora)
         return False
+
+    @staticmethod
+    def freno(cliente: dict) -> tuple[int, int]:
+        """(maximo, ventana en segundos) del freno de contencion del cliente."""
+        f = (cliente.get("politica") or {}).get("freno_contencion") or {}
+        return int(f.get("max", 5)), 60 * int(f.get("ventana_min", 10))
+
+    def _frenar_contenciones(self, cliente: dict, incidente: dict, plan: dict) -> list[str]:
+        """Pasa a aprobacion las contenciones automaticas de un incidente nuevo
+        cuando el cliente ya tiene `max` incidentes conteniendose solos en la
+        ventana, y devuelve las que ha frenado. Cuenta incidentes (un equipo o
+        un usuario), no acciones: aislar y matar el proceso del mismo equipo es
+        una sola contencion. No cuentan el registro, la evidencia ni lo que ya
+        esta aplicado (se omitira). Va dentro del cerrojo de decision, asi que
+        dos alertas a la vez no se cuelan las dos. Como el limite de entrada,
+        cuenta en memoria: al reiniciar el motor empieza de cero."""
+        maximo, ventana = self.freno(cliente)
+        ahora = time.monotonic()
+        marcas = self._contenciones.setdefault(cliente["id"], {})
+        for inc_id in [i for i, cuando in marcas.items() if ahora - cuando > ventana]:
+            del marcas[inc_id]
+        frenadas = []
+        for paso in plan["acciones"]:
+            if paso["modo"] != "automatica" or paso.get("registro") or paso.get("es_evidencia"):
+                continue
+            if incidente["id"] in marcas:
+                continue
+            if self.almacen.accion_vigente(cliente["id"], incidente["id"], paso["accion"], paso.get("objetivo") or {}):
+                continue
+            if len(marcas) >= maximo:
+                paso["modo"] = "aprobacion"
+                paso["motivo"] = (f"freno del cliente: ya hay contencion automatica en {len(marcas)} incidentes "
+                                  f"en {ventana // 60} min; esta la decide una persona")
+                plan["modos"][paso["id"]] = "aprobacion"
+                frenadas.append(paso["accion"])
+            else:
+                marcas[incidente["id"]] = ahora
+        return frenadas
+
+    async def _avisar_freno(self, cliente: dict, incidente: dict, frenadas: list[str], simulacion: bool):
+        """Un aviso por ventana, no uno por accion frenada."""
+        maximo, ventana = self.freno(cliente)
+        ahora = time.monotonic()
+        if ahora - self._freno_avisado.get(cliente["id"], -ventana) < ventana:
+            return
+        self._freno_avisado[cliente["id"]] = ahora
+        await avisos.enviar(cliente, "freno", "Freno de contencion automatica activado",
+                            f"Ya hay contencion automatica en {maximo} incidentes en {ventana // 60} min. "
+                            f"Lo de los incidentes nuevos ({', '.join(sorted(set(frenadas)))}) espera aprobacion. "
+                            f"Revisa si es un ataque real a muchos equipos o una regla que salta de mas.", 3,
+                            {"Incidente": incidente["id"]}, self._enlace(cliente, incidente["id"]),
+                            simulacion, self.transporte)
 
     def recibir(self, cliente_id: str, siem: str, carga: dict) -> dict:
         """Normaliza y encola. Rapido: el SIEM no espera a que se ejecute nada."""
@@ -220,6 +279,7 @@ class Motor:
                         p["modo"], p["motivo"] = "aprobacion", "invariante: " + "; ".join(fallos)
                 self.almacen.auditar(cliente["id"], "sistema", "invariante.rota", {"alerta": alerta["id"], "fallos": fallos})
             incidente = self._correlacionar(cliente, alerta, plan)
+            frenadas = self._frenar_contenciones(cliente, incidente, plan) if incidente else []
             self.almacen.guardar_alerta(alerta, plan, incidente["id"] if incidente else "", cti)
 
         self.almacen.auditar(cliente["id"], "sistema", "alerta.decidida", {
@@ -229,6 +289,11 @@ class Motor:
         self.contadores[f"plan_{plan['estado']}"] += 1
         if plan["estado"] in ("descartada", "cerrada_auto") or not incidente:
             return {"plan": plan, "incidente": None}
+        if frenadas:
+            self.almacen.auditar(cliente["id"], "sistema", "freno.contencion",
+                                 {"alerta": alerta["id"], "incidente": incidente["id"], "acciones": frenadas})
+            self.contadores["freno_contencion"] += len(frenadas)
+            await self._avisar_freno(cliente, incidente, frenadas, simulacion)
 
         # Plazos regulatorios: corren desde que se abrio el incidente, y se anaden
         # los marcos que una alerta posterior haga aplicables (la exfiltracion

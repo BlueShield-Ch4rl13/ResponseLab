@@ -136,6 +136,13 @@ def validar_perfil(p: dict) -> list[str]:
     pol = p.get("politica") or {}
     if pol.get("excepcion_sin_datos", "aprobacion") not in ("aprobacion", "ignorar"):
         errores.append("politica.excepcion_sin_datos debe ser 'aprobacion' o 'ignorar'")
+    freno = pol.get("freno_contencion")
+    if freno is not None and not isinstance(freno, dict):
+        errores.append("politica.freno_contencion debe ser {max: N, ventana_min: M}")
+    for k in ("max", "ventana_min"):
+        v = (freno or {}).get(k) if isinstance(freno, dict) else None
+        if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 1):
+            errores.append(f"politica.freno_contencion.{k} debe ser un entero mayor que 0 ({v!r})")
     for ap in p.get("aprobadores") or []:
         if not (ap.get("token_sha256") or ap.get("token_env")):
             errores.append(f"aprobador {ap.get('nombre')}: sin token_sha256 ni token_env")

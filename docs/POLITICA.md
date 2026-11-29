@@ -98,6 +98,7 @@ Después de las invariantes, el perfil del cliente solo puede **restringir**:
 | `politica.acciones_siempre_aprobacion` | Esas acciones esperan siempre a una persona |
 | `inventario.protegidos` | Sobre esos equipos nada es automático, tampoco la recogida de evidencia |
 | `politica.excepcion_sin_datos: aprobacion` | Una excepción que no se puede comprobar por falta de datos lleva a aprobación |
+| `politica.freno_contencion: {max: 5, ventana_min: 10}` | Freno: con contención automática ya lanzada en `max` incidentes (equipos o usuarios) en esos minutos, la de un incidente nuevo espera aprobación. Está siempre puesto; si no se escribe vale 5 en 10 minutos |
 | `modo: simulacion` | Decide y registra; no ejecuta nada |
 
 Y un interruptor por encima de todos los perfiles: `RL_SIMULACION_GLOBAL=true`.
@@ -143,6 +144,16 @@ que atacar. Ninguna alerta que forme parte de una secuencia se cierra sola.
 
 - **Una vez por incidente.** La misma acción sobre el mismo objetivo no se repite
   mientras no se deshaga.
+- **Freno por cliente.** Una regla rota, un SIEM que reenvía en bucle o un ataque a
+  muchos equipos a la vez no aíslan media empresa sin que lo vea nadie: pasado el
+  freno (5 incidentes en 10 minutos por defecto), lo de los incidentes nuevos espera
+  aprobación y sale un aviso de tipo `freno`. Aislar y matar el proceso del mismo
+  equipo es una sola contención. Cuenta en memoria: al reiniciar el motor empieza de cero.
+- **Tras un reinicio del equipo.** En Linux, las reglas de nftables o iptables del
+  aislamiento y de los bloqueos se pierden al reiniciar. Mientras haya alguno, el
+  script del agente deja una unidad de systemd (`responselab-contencion.service`)
+  que los repone al arrancar, antes de la red, y la retira al liberar. Sin systemd,
+  el acuse lo dice. En Windows las reglas del cortafuegos ya son persistentes.
 - **Deshacer.** Las acciones reversibles guardan lo necesario para su inversa (la
   regla de buzón exacta, la ruta y el hash del fichero, el grupo del cortafuegos) y
   se deshacen con el mismo conector que las ejecutó. Una acción ya deshecha no se
