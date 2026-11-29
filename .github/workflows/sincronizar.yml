@@ -44,7 +44,12 @@ jobs:
   sincronizar:
     runs-on: ubuntu-latest
     steps:
+      # Sin credenciales en .git/config: las dependencias, la sincronizacion y
+      # las pruebas corren antes del push y no deben poder leer el token. Solo
+      # el paso del PR lo usa, y lo pasa en la propia orden.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       # Sin cache de pip: este flujo tiene permiso de escritura y una cache
       # envenenada correria con ese permiso.
@@ -84,7 +89,8 @@ jobs:
           git switch -C "$rama"
           git add -A ecosistema catalogo soar siem docs
           git commit -m "sincroniza con el ecosistema ($(date -u +%Y-%m-%d))"
-          git push --force-with-lease origin "$rama"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+            push --force-with-lease origin "$rama"
           if [ -z "$(gh pr list --head "$rama" --state open --json number -q '.[].number')" ]; then
             gh pr create --head "$rama" --base main \
               --title "Sincronizacion con el ecosistema" \

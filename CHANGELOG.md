@@ -1,5 +1,17 @@
 # Cambios
 
+## Sin publicar
+
+- Freno de contención por cliente (`politica.freno_contencion`, 5 incidentes en
+  10 minutos por defecto): pasado el freno, la contención automática de un
+  incidente nuevo espera aprobación, queda en la auditoría y sale un aviso.
+- Linux: el aislamiento y los bloqueos de destino sobreviven a un reinicio del
+  equipo (unidad `responselab-contencion.service`, que se retira al liberar).
+  Antes, reiniciar bastaba para salir del aislamiento.
+- CI: sin caché de pip ni de capas de Docker en las etiquetas `vX.Y.Z` (la imagen
+  que se despliega se construye desde cero), y el flujo de sincronización ya no
+  deja el token en `.git/config` mientras corren las dependencias y las pruebas.
+
 ## 1.1.0 — 2026-10-25
 
 Listo para el servidor del laboratorio.

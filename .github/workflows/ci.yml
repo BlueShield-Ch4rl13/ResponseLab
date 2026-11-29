@@ -31,7 +31,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-          cache: pip
+          # Sin cache en las etiquetas (lo que se publica y se despliega). Este
+          # job no publica nada: la imagen sale del Dockerfile en el job imagen.
+          cache: ${{ !startsWith(github.ref, 'refs/tags/') && 'pip' || '' }}  # zizmor: ignore[cache-poisoning]
 
       - name: Instalar dependencias
         run: pip install -r requirements-dev.txt
@@ -142,8 +144,12 @@ jobs:
           tags: |
             ${{ env.VERSION && format('{0}:{1}', env.IMAGEN, env.VERSION) || format('{0}:latest', env.IMAGEN) }}
             ${{ env.IMAGEN }}:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # La imagen de una etiqueta vX.Y.Z (la que se despliega) se construye
+          # sin cache: una capa envenenada en la cache de otra ejecucion no
+          # puede acabar en produccion. main y los PR la siguen usando.
+          no-cache: ${{ startsWith(github.ref, 'refs/tags/') }}
+          cache-from: ${{ !startsWith(github.ref, 'refs/tags/') && 'type=gha' || '' }}
+          cache-to: ${{ !startsWith(github.ref, 'refs/tags/') && 'type=gha,mode=max' || '' }}
 
   servidor:
     name: Despliegue de servidor (compose, TLS y copias)
@@ -157,7 +163,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
-          cache: pip
+          # Sin cache en las etiquetas (lo que se publica y se despliega). Este
+          # job no publica nada: la imagen sale del Dockerfile en el job imagen.
+          cache: ${{ !startsWith(github.ref, 'refs/tags/') && 'pip' || '' }}  # zizmor: ignore[cache-poisoning]
 
       - name: Dependencias de las herramientas
         run: pip install -r requirements.txt
