@@ -342,6 +342,10 @@ servidor del laboratorio con la lista de [`docs/SERVIDOR.md`](docs/SERVIDOR.md#l
 
 ---
 
+## 🤖 Cómo está hecho
+
+El código de este proyecto está escrito con ayuda de IA (Claude); desde octubre de 2026 los commits lo indican con `Co-Authored-By`. Las decisiones de diseño y su validación son responsabilidad mía.
+
 ## 📄 Licencia
 
 [MIT](LICENSE). Los playbooks de respuesta que se sincronizan desde DetectionLab

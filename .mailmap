@@ -1,0 +1,4 @@
+# Une las firmas de un mismo autor (git shortlog, git log --use-mailmap).
+# Los commits firmados como "X" o "BlueShield-Ch4rl13" son del mismo autor.
+Carlos Villalba Lagos <contact@carlosvillalbalagos.com> <234079179+BlueShield-Ch4rl13@users.noreply.github.com>
+Carlos Villalba Lagos <contact@carlosvillalbalagos.com>
