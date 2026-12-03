@@ -320,11 +320,16 @@ def motivo_nunca_bloquear(cliente: dict, tipo: str, valor) -> str:
 
 
 def ip_privada(valor) -> bool:
+    """True si la IP no es publica: privada, loopback, enlace local, CGNAT
+    (100.64.0.0/10), documentacion, reservada o multicast. La comprobacion es
+    la misma en todos los conectores que bloquean en el perimetro: antes el
+    de la EDL no miraba enlace local ni multicast y ninguno miraba CGNAT, que
+    puede ser la propia salida a Internet cuando el operador usa CGNAT."""
     try:
         ip = ipaddress.ip_address(str(valor))
-        return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast
     except ValueError:
         return False
+    return not ip.is_global or ip.is_multicast
 
 
 # ════════════════════════════════════════════════════════════════════════════

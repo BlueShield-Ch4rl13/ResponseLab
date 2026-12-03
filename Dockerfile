@@ -17,8 +17,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# pip antes que nada: el que trae la imagen base puede ser anterior a 26.2.2,
+# cuyo certifi interno aun confia en las CA de eMudhra retiradas de urgencia
+# (CVE-2026-133949). Con el pip nuevo, las dependencias ya se bajan con el
+# almacen de confianza actualizado.
 COPY requirements.txt ./
-RUN pip install -r requirements.txt
+RUN python -m pip install --upgrade "pip>=26.2.2" \
+    && pip install -r requirements.txt
 
 COPY responselab/ responselab/
 COPY catalogo/ catalogo/

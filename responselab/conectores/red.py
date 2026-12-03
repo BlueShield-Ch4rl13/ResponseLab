@@ -24,12 +24,13 @@ def _campo(objetivo, contexto, ruta):
 
 
 def _ip_publica(valor) -> str:
+    from ..nucleo import ip_privada
     try:
         ip = ipaddress.ip_address(str(valor))
     except ValueError:
         raise NoSoportada(f"'{valor}' no es una IP") from None
-    if ip.is_private or ip.is_loopback or ip.is_link_local:
-        raise NoSoportada(f"{ip} es interna: no se bloquea en el perimetro")
+    if ip_privada(ip):
+        raise NoSoportada(f"{ip} es interna o no publica: no se bloquea en el perimetro")
     return str(ip)
 
 
