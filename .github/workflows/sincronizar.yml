@@ -32,27 +32,32 @@ on:
     types: [ecosistema-actualizado]
   workflow_dispatch:
 
+# Dos jobs. "preparar" ejecuta todo el codigo de terceros (pip, lo que llega
+# del ecosistema, pytest) con un token de solo lectura y entrega un parche.
+# "publicar" parte de un checkout limpio en otra maquina, aplica ese parche y
+# abre el PR: es el unico con permiso de escritura y no ejecuta nada del
+# repositorio. Antes iba todo en un job: aunque el token ya no quedaba en
+# .git/config, una dependencia comprometida podia dejar un hook de git o un
+# proxy en la configuracion y leerlo en el paso del push.
 permissions:
-  contents: write          # empujar la rama sincronizacion/auto (nunca main)
-  pull-requests: write     # abrir o actualizar el PR
+  contents: read
 
 concurrency:
   group: sincronizar
   cancel-in-progress: false
 
 jobs:
-  sincronizar:
+  preparar:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      hay_cambios: ${{ steps.parche.outputs.hay_cambios }}
     steps:
-      # Sin credenciales en .git/config: las dependencias, la sincronizacion y
-      # las pruebas corren antes del push y no deben poder leer el token. Solo
-      # el paso del PR lo usa, y lo pasa en la propia orden.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
-      # Sin cache de pip: este flujo tiene permiso de escritura y una cache
-      # envenenada correria con ese permiso.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
@@ -75,19 +80,60 @@ jobs:
       - name: Escenarios de ataque
         run: python tools/simular.py
 
+      - name: Empaquetar los cambios
+        id: parche
+        run: |
+          git add -A ecosistema catalogo soar siem docs
+          if git diff --cached --quiet; then
+            echo "El ecosistema no ha cambiado nada que ResponseLab consuma."
+            echo "hay_cambios=no" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --cached --binary --no-renames > "$RUNNER_TEMP/sincronizacion.patch"
+          echo "hay_cambios=si" >> "$GITHUB_OUTPUT"
+
+      - if: steps.parche.outputs.hay_cambios == 'si'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sincronizacion
+          path: ${{ runner.temp }}/sincronizacion.patch
+          retention-days: 1
+
+  publicar:
+    needs: preparar
+    if: needs.preparar.outputs.hay_cambios == 'si'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write          # empujar la rama sincronizacion/auto (nunca main)
+      pull-requests: write     # abrir o actualizar el PR
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: sincronizacion
+          path: ${{ runner.temp }}/sincronizacion
+
       - name: Abrir o actualizar el PR de sincronizacion
         env:
           GH_TOKEN: ${{ github.token }}
+          PARCHE: ${{ runner.temp }}/sincronizacion/sincronizacion.patch
         run: |
-          if [ -z "$(git status --porcelain)" ]; then
-            echo "El ecosistema no ha cambiado nada que ResponseLab consuma."
-            exit 0
+          # El parche viene del job que ejecuta codigo de terceros: solo puede
+          # tocar las carpetas que genera la sincronizacion.
+          fuera="$(git apply --numstat "$PARCHE" | cut -f3- | grep -vE '^(ecosistema|catalogo|soar|siem|docs)/' || true)"
+          if [ -n "$fuera" ]; then
+            echo "::error::El parche toca rutas fuera de las carpetas sincronizadas:"
+            echo "$fuera"
+            exit 1
           fi
           rama="sincronizacion/auto"
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -C "$rama"
-          git add -A ecosistema catalogo soar siem docs
+          git apply --index "$PARCHE"
           git commit -m "sincroniza con el ecosistema ($(date -u +%Y-%m-%d))"
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
             push --force-with-lease origin "$rama"
