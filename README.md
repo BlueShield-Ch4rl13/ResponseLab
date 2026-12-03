@@ -99,6 +99,10 @@ simulación en el acto.
 - Las aprobaciones caducan.
 - La misma acción no se repite dos veces en el mismo incidente aunque sigan
   llegando alertas del mismo ataque.
+- Un freno por cliente: con contención automática ya lanzada en 5 incidentes en
+  10 minutos (configurable), lo siguiente espera a una persona.
+- Un equipo aislado sigue aislado aunque se reinicie (en Linux, una unidad de
+  systemd lo repone al arrancar; en Windows las reglas ya persisten).
 
 **Multi-cliente de verdad.** Hay un perfil YAML por cliente, sin secretos: solo
 nombres de variables de entorno y huellas SHA-256 de los tokens. Hay tokens
@@ -337,6 +341,10 @@ Let's Encrypt por DNS (necesita un token de Cloudflare). Eso se comprueba en el
 servidor del laboratorio con la lista de [`docs/SERVIDOR.md`](docs/SERVIDOR.md#lista-para-dar-el-despliegue-por-bueno).
 
 ---
+
+## 🤖 Cómo está hecho
+
+El código de este proyecto está escrito con ayuda de IA (Claude); desde octubre de 2026 los commits lo indican con `Co-Authored-By`. Las decisiones de diseño y su validación son responsabilidad mía.
 
 ## 📄 Licencia
 
