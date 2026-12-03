@@ -429,7 +429,9 @@ PERIMETRALES = [
     ("fortinet", {"url": "https://fg.test", "api_token_env": "RLT_TOKEN"}, "waf.bloquear_origen", "red.ip_origen"),
     ("cloudflare", {"zona": "z-1", "api_token_env": "RLT_TOKEN"}, "waf.bloquear_origen", "red.ip_origen"),
 ]
-INTERNAS = ["10.0.0.5", "172.16.4.4", "192.168.1.10", "127.0.0.1", "169.254.10.10", "::1", "fd00::1"]
+# 100.64.0.0/10 es CGNAT: puede ser la propia salida a Internet del cliente.
+INTERNAS = ["10.0.0.5", "172.16.4.4", "192.168.1.10", "127.0.0.1", "169.254.10.10", "::1", "fd00::1",
+            "100.64.0.1", "224.0.0.251", "0.0.0.0"]
 
 
 @pytest.mark.parametrize("ip", INTERNAS)
@@ -575,6 +577,9 @@ async def test_edl_en_simulacion_no_toca_la_lista(motor_falso):
 @pytest.mark.parametrize("objetivo, motivo", [
     ({"red.ip_destino": "10.0.0.5", "red.dominio": "malo.example"}, "direccion interna"),
     ({"red.ip_destino": "127.0.0.1"}, "direccion interna"),
+    ({"red.ip_destino": "100.64.1.1"}, "direccion interna"),
+    ({"red.ip_destino": "169.254.169.254"}, "direccion interna"),
+    ({"red.ip_destino": "239.255.255.250"}, "direccion interna"),
     ({"red.ip_destino": "no-es-una-ip"}, "sin IP, dominio ni URL"),
     ({}, "sin IP, dominio ni URL"),
 ])

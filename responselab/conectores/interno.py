@@ -122,14 +122,15 @@ class Edl(Conector):
             if not v:
                 continue
             if campo.endswith("ip_destino") or campo.endswith("ip_origen"):
+                from ..nucleo import ip_privada
                 try:
                     ip = ipaddress.ip_address(str(v))
                 except ValueError:
                     continue
-                if ip.is_private or ip.is_loopback:
+                if ip_privada(ip):
                     # Una IP interna en la lista de bloqueo del perimetro corta
                     # trafico propio. No se hace nunca, ni con aprobacion.
-                    raise NoSoportada(f"{v} es una direccion interna: no se bloquea en el perimetro")
+                    raise NoSoportada(f"{v} es una direccion interna o no publica: no se bloquea en el perimetro")
                 salida.append(("ip", str(ip)))
             elif campo.endswith("dominio"):
                 salida.append(("dominio", str(v).lower()))
